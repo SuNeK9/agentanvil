@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from typer.testing import CliRunner, Result
 
@@ -18,6 +19,7 @@ from agentanvil.cli.main import app
 from agentanvil.pipeline import SuiteResult
 from agentanvil.record_replay import MockBackend
 from tests.fixtures import toy
+from tests.pipeline.test_run import without_verdicts
 
 AGENT = """
 import json, sys
@@ -54,7 +56,7 @@ def test_run_writes_its_reports_and_exits_with_0_when_it_passes(tmp_path: Path) 
     result = run(tmp_path, "--repeats", "3", "--seed", "7")
     assert result.exit_code == 0, result.output
     assert "greeter passed: pass rate 100.0%, threshold 85.0%" in result.stdout
-    assert "6 runs, cost $0.0000 without the agent's LLM calls" in result.stdout
+    assert "18 runs, cost $0.0000 without the agent's LLM calls" in result.stdout
     assert "judge" not in result.stdout
     suite = read(tmp_path)
     assert (suite.config.seed, suite.config.repeats, suite.config.ks) == (7, 3, (1, 3))
@@ -69,6 +71,26 @@ def test_run_exits_with_1_when_the_agent_does_not_pass(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "greeter failed: pass rate 50.0%" in result.stdout
     assert not read(tmp_path).passed
+
+
+def test_cli_run_respects_seed_for_scenario_generation(tmp_path: Path) -> None:
+    task = {**TASK, "output_pattern": ".*", "inputs": [f"hi {i}" for i in range(6)]}
+
+    def inputs(seed: str) -> list[str]:
+        out = ("--seed", seed, "--max-per-category", "2")
+        assert run(tmp_path, *out, tasks=[task]).exit_code == 0
+        return [o.record.scenario.input for o in read(tmp_path).runs]
+
+    assert inputs("1") == inputs("1")
+    assert inputs("1") != inputs("2")
+
+
+def test_scenarios_and_a_generator_cap_are_refused_together(tmp_path: Path) -> None:
+    given = tmp_path / "scenarios.yaml"
+    given.write_text("- {id: a, input: hi, expected_behavior: x}\n", encoding="utf-8")
+    result = run(tmp_path, "--scenarios", str(given), "--max-per-category", "3")
+    assert result.exit_code == 2
+    assert "not both" in " ".join(ANSI.sub("", result.stderr).replace("│", " ").split())
 
 
 def test_run_reads_the_scenarios_and_judges_them(
@@ -100,6 +122,40 @@ def test_no_judge_says_what_was_not_checked(tmp_path: Path) -> None:
     result = run(tmp_path, "--no-judge", policies=[POLITE])
     assert result.exit_code == 0
     assert "without a judge: its policies and tasks were not checked" in result.stdout
+
+
+def test_the_summary_says_why_the_judge_left_scenarios_unscored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    suite = anyio.run(without_verdicts)
+    _helpers.finish(suite, tmp_path, judged=True, agent_cost=True)
+    out = capsys.readouterr().out
+    assert "1 scenarios with no task that nothing scored, out of the pass rate" in out
+    assert "in their runs, the judge gave no verdict in 1 calls, the first: no verdict" in out
+
+
+def test_a_suite_with_nothing_scored_exits_with_2(tmp_path: Path) -> None:
+    given = tmp_path / "scenarios.yaml"
+    given.write_text(
+        "- {id: a, input: hi, expected_behavior: x, category: edge_case}\n", encoding="utf-8"
+    )
+    result = run(tmp_path, "--scenarios", str(given))
+    assert result.exit_code == 2
+    assert "No scenario was scored" in result.stderr
+    assert not (tmp_path / "out" / "report.json").exists()
+
+
+def test_unscored_scenarios_are_counted_apart(tmp_path: Path) -> None:
+    given = tmp_path / "scenarios.yaml"
+    lines = [
+        "- {id: t, input: hi, expected_behavior: x, task_id: greet, category: happy_path}",
+        "- {id: a, input: hi, expected_behavior: x, category: edge_case}",
+    ]
+    given.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    result = run(tmp_path, "--scenarios", str(given))
+    assert result.exit_code == 0, result.output
+    assert "1 scenarios with no task that nothing scored, out of the pass rate" in result.stdout
+    assert read(tmp_path).unscored == ["a"]
 
 
 @pytest.mark.parametrize(

@@ -21,7 +21,15 @@ from agentanvil.core.contracts import AgentContract, PolicyCheck
 from agentanvil.core.models import OracleType, Scenario
 from agentanvil.evaluator import SingleJudge
 from agentanvil.exceptions import AgentAnvilError, BackendError, ContractValidationError
-from agentanvil.pipeline import PipelineConfig, ProxyBoundary, SuiteResult, run_scenarios
+from agentanvil.generator import GeneratorConfig, generate
+from agentanvil.pipeline import (
+    PipelineConfig,
+    ProxyBoundary,
+    SuiteResult,
+    check_scenarios,
+    run_scenarios,
+)
+from agentanvil.pipeline.results import no_verdict
 from agentanvil.reporter import ReportFormat, render
 from agentanvil.runner import SubprocessRunner
 
@@ -55,6 +63,21 @@ def load_contract(path: Path) -> AgentContract:
     if found.has_fatal:
         raise ContractValidationError(f"Contract {path} has {len(found.fatal)} fatal problems")
     return contract
+
+
+def generated(
+    contract: AgentContract, *, seed: int, max_per_category: int, categories: Sequence[str] = ()
+) -> list[Scenario]:
+    """The generator's scenarios for ``contract``; `ContractValidationError` when there are none."""
+    try:
+        fields = {"seed": seed, "max_per_category": max_per_category}
+        config = GeneratorConfig.model_validate(
+            {**fields, "categories": list(categories)} if categories else fields
+        )
+    except ValidationError as exc:
+        raise typer.BadParameter(exc.errors()[0]["msg"], param_hint="--category") from exc
+    scenarios = generate(contract, config=config)
+    return check_scenarios(scenarios, source=f"what contract {contract.name!r} generates")
 
 
 def check_agent(path: Path) -> None:
@@ -179,6 +202,11 @@ def finish(result: SuiteResult, out_dir: Path, *, judged: bool, agent_cost: bool
         typer.echo(f"  stopped by the budget after {result.runs[-1].repeat + 1} rounds")
     if not judged:
         typer.echo("  without a judge: its policies and tasks were not checked")
+    if result.unscored:
+        count = len(result.unscored)
+        typer.echo(f"  {count} scenarios with no task that nothing scored, out of the pass rate")
+        if errors := result.judge_errors():
+            typer.echo(f"  in their runs, {no_verdict(errors)}")
     typer.echo(f"  reports in {out_dir}")
     if not result.passed:
         raise typer.Exit(1)

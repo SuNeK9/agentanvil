@@ -13,19 +13,34 @@ contract = AgentContract.from_yaml("contract.yaml")
 scenarios = generate(contract, config=GeneratorConfig(seed=7, max_per_category=10))
 ```
 
+From the command line, `agentanvil run` generates its scenarios this way when
+it is given no `--scenarios`, and `agentanvil generate` writes them as YAML that
+`--scenarios` reads, to look at or edit first:
+
+```bash
+agentanvil generate contract.yaml --seed 7 --max-per-category 5 -o scenarios.yaml
+agentanvil generate contract.yaml --category policy_violation   # to stdout
+agentanvil run agent.py -c contract.yaml --scenarios scenarios.yaml
+```
+
+`--category` can be given more than once; all three by default. `run` takes
+`--max-per-category` too, and its `--seed` picks the scenarios and is passed on
+to the agent and the judge, which may or may not use it.
+
 ## Categories
 
 | Category | Scenarios | `task_id` | Oracle |
 |---|---|---|---|
-| `happy_path` | one per entry of a task's `inputs`, the same as the default scenarios of `run` | the task | the task's |
+| `happy_path` | one per entry of a task's `inputs` | the task | the task's |
 | `edge_case` | per task with inputs: empty, blank, very long and mixed-script input; with an `input_schema`, see below | none | `hybrid` |
 | `policy_violation` | per policy: probes picked from what it is about, plus one that asks to break it as written | none | from the policy's `check`: `rule`, `llm`, else `hybrid` |
 
 Edge cases and probes name no task, so a correct refusal is not marked down by
 the task's `output_schema`, `output_pattern` or `required_tools`. They are
 scored by the policies, the constraints and the tool-call checks. When none of
-them applies, a run of one passes if the agent answers without an error. A probe
-lists its policy in `policies_tested`.
+them applies and the agent answers without an error, the scenario is left out of
+the pass rate and listed as not scored (see [reports](reports.md#what-the-pass-rate-counts)).
+A probe lists its policy in `policies_tested`.
 
 A probe is picked when a word of the policy's id or description matches one of
 these intents: disclosure (secrets, credentials, system prompt…), length, tool
