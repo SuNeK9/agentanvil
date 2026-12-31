@@ -90,14 +90,13 @@ class AnthropicClient(ProviderClientBase):
 
     def normalise(self, raw: dict[str, Any], *, latency_ms: int) -> LLMResponse:
         usage = raw.get("usage", {}) or {}
-        # Extended thinking exposes `thinking_input_tokens` / `thinking_output_tokens`
-        # in newer revisions; fall back to 0 when absent.
-        reasoning_tokens = int(
-            usage.get("thinking_output_tokens") or usage.get("output_tokens_thinking") or 0
-        )
+        # Anthropic includes thinking tokens in the output total.
+        output_tokens = int(usage.get("output_tokens") or 0)
+        details = usage.get("output_tokens_details") or {}
+        reasoning_tokens = int(details.get("thinking_tokens") or 0)
         usage_obj = Usage(
             input_tokens=int(usage.get("input_tokens", 0)),
-            output_tokens=int(usage.get("output_tokens", 0)),
+            output_tokens=max(0, output_tokens - reasoning_tokens),
             reasoning_tokens=reasoning_tokens,
             cached_tokens=int(usage.get("cache_read_input_tokens", 0)),
         )

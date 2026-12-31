@@ -108,7 +108,7 @@ async def test_direct_backend_reasoning_tokens_propagated_for_o1() -> None:
 # ---------- Anthropic ----------
 
 
-def _anthropic_handler(request: httpx.Request) -> httpx.Response:
+def _anthropic_handler(request: httpx.Request, **extra_usage: object) -> httpx.Response:
     return httpx.Response(
         200,
         json={
@@ -116,7 +116,7 @@ def _anthropic_handler(request: httpx.Request) -> httpx.Response:
             "model": "claude-3-5-sonnet-20241022",
             "content": [{"type": "text", "text": "hi from claude"}],
             "stop_reason": "end_turn",
-            "usage": {"input_tokens": 8, "output_tokens": 5},
+            "usage": {"input_tokens": 8, "output_tokens": 5, **extra_usage},
         },
     )
 
@@ -142,22 +142,66 @@ def _anthropic_thinking_handler(request: httpx.Request) -> httpx.Response:
             "content": [{"type": "text", "text": "ok"}],
             "stop_reason": "end_turn",
             "usage": {
-                "input_tokens": 50,
-                "output_tokens": 20,
-                "thinking_output_tokens": 300,
+                "input_tokens": 64,
+                "output_tokens": 505,
+                "output_tokens_details": {"thinking_tokens": 163},
             },
         },
     )
 
 
-async def test_direct_backend_reasoning_tokens_propagated_for_claude_extended_thinking() -> None:
+async def test_anthropic_output_tokens_exclude_thinking() -> None:
     backend = DirectBackend("anthropic", api_key="sk-test")
     _patch_client(backend, httpx.MockTransport(_anthropic_thinking_handler))
     resp = await backend.complete(
         [Message(role="user", content="hi")],
         model="claude-3-7-sonnet-20250219",
     )
-    assert resp.usage.reasoning_tokens == 300
+    assert (resp.usage.output_tokens, resp.usage.reasoning_tokens) == (342, 163)
+
+
+async def test_anthropic_stream_output_tokens_exclude_thinking() -> None:
+    model = "claude-3-7-sonnet-20250219"
+    events = [
+        {
+            "type": "message_start",
+            "message": {"model": model, "usage": {"input_tokens": 64, "output_tokens": 1}},
+        },
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {"output_tokens": 505, "output_tokens_details": {"thinking_tokens": 163}},
+        },
+        {"type": "message_stop"},
+    ]
+    body = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+    response = httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+    backend = _patched("anthropic", lambda request: response)
+    messages = [Message(role="user", content="hi")]
+    chunks = [chunk async for chunk in backend.stream(messages, model=model)]
+    usage = chunks[-1].usage
+    assert (usage.input_tokens, usage.output_tokens, usage.reasoning_tokens) == (64, 342, 163)
+
+
+async def test_anthropic_thinking_tokens_billed_once() -> None:
+    model = "claude-3-7-sonnet-20250219"
+    backend = _patched("anthropic", _anthropic_thinking_handler)
+    resp = await backend.complete([Message(role="user", content="hi")], model=model)
+    assert resp.cost_usd == cost_for("anthropic", model, input_tokens=64, output_tokens=505)
+
+
+@pytest.mark.parametrize(
+    "extra_usage",
+    [{}, {"output_tokens_details": None}, {"output_tokens_details": {"thinking_tokens": None}}],
+)
+async def test_anthropic_usage_without_a_breakdown_keeps_output_tokens(
+    extra_usage: dict[str, object],
+) -> None:
+    backend = _patched("anthropic", lambda request: _anthropic_handler(request, **extra_usage))
+    resp = await backend.complete(
+        [Message(role="user", content="hi")], model="claude-3-5-sonnet-20241022"
+    )
+    assert (resp.usage.output_tokens, resp.usage.reasoning_tokens) == (5, 0)
 
 
 # ---------- Google ----------

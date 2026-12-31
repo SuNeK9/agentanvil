@@ -122,6 +122,9 @@
   that stops at the last chunk still leaves a recording (#22).
 
 ### Fixed
+- `DirectBackend("anthropic")` now reports Claude's thinking tokens in
+  `usage.reasoning_tokens` and excludes them from `usage.output_tokens` for both
+  `complete()` and `stream()`. The cost is unchanged (#79).
 - A run of a scenario with no task that nothing scores passes when the agent answers without an
   error, instead of failing with a composite of 0.0; a run of a task still fails (#100).
 - A scenario with no task that nothing scores and that did not error is left out of the pass
