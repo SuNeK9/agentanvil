@@ -160,6 +160,17 @@ async def test_anthropic_output_tokens_exclude_thinking() -> None:
     assert (resp.usage.output_tokens, resp.usage.reasoning_tokens) == (342, 163)
 
 
+async def test_anthropic_thinking_above_total_leaves_zero_output_tokens() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _anthropic_handler(request, output_tokens_details={"thinking_tokens": 6})
+
+    backend = _patched("anthropic", handler)
+    resp = await backend.complete(
+        [Message(role="user", content="hi")], model="claude-3-5-sonnet-20241022"
+    )
+    assert (resp.usage.output_tokens, resp.usage.reasoning_tokens) == (0, 6)
+
+
 async def test_anthropic_stream_output_tokens_exclude_thinking() -> None:
     model = "claude-3-7-sonnet-20250219"
     events = [
